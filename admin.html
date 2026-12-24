@@ -8,6 +8,7 @@
 <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-database-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-auth-compat.js"></script>
 <script src="firebase-config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image.prod.js" type="module"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@700;800&family=DM+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -117,8 +118,8 @@ a.hlink{color:#ff6b00;text-decoration:none;font-weight:600}
 <div class="wrap">
   <div class="howto">
     <div class="howto-title">📋 How to add each order</div>
-    <div class="howto-step">Go to <a class="hlink" href="https://hiukim.github.io/mind-ar-js-doc/tools/compile" target="_blank">MindAR Compiler ↗</a> → upload frame photo → download .mind file</div>
-    <div class="howto-step">Fill form below → select frame photo + .mind file + video → click Add Order</div>
+    <div class="howto-step">Enter name and phone → select frame photo and video</div>
+    <div class="howto-step">Wait for "AR tracker ready" → click Add Order</div>
     <div class="howto-step">QR generated → screenshot → send to customer via WhatsApp</div>
   </div>
 
@@ -142,15 +143,7 @@ a.hlink{color:#ff6b00;text-decoration:none;font-weight:600}
           <span class="fname" id="frame-lbl">No file chosen</span>
           <input class="finput" type="file" id="frame-file" accept="image/*" onchange="onFile(this,'frame')">
         </div>
-      </div>
-
-      <div class="fgroup">
-        <span class="lbl">.mind File (AR Tracker)</span>
-        <div class="frow" id="mind-row">
-          <span class="ficon">🧠</span>
-          <span class="fname" id="mind-lbl">No file chosen</span>
-          <input class="finput" type="file" id="mind-file" accept=".mind,application/octet-stream" onchange="onFile(this,'mind')">
-        </div>
+        <div id="mind-status" role="status" style="font-size:.76rem;margin-top:6px;color:#b35a00"></div>
       </div>
 
       <div class="fgroup">
@@ -215,6 +208,35 @@ function onFile(input, key){
   document.getElementById(key+'-lbl').textContent = f.name + ' ('+size+')';
   document.getElementById(key+'-lbl').className = 'fname ok';
   document.getElementById(key+'-row').classList.add('done');
+  if(key==='frame') compileMind(f);
+}
+
+let mindBusy=false, mindJob=0;
+function mindStatus(t){document.getElementById('mind-status').textContent=t;}
+async function compileMind(file){
+  const job=++mindJob;
+  mindBusy=true; picked.mind=null;
+  mindStatus('⏳ Generating AR tracker...');
+  const url=URL.createObjectURL(file);
+  try{
+    for(let i=0; !(window.MINDAR&&window.MINDAR.IMAGE&&window.MINDAR.IMAGE.Compiler); i++){
+      if(i>100) throw new Error('AR library did not load. Check your internet.');
+      await new Promise(r=>setTimeout(r,100));
+    }
+    const img=new Image(); img.src=url; await img.decode();
+    const compiler=new window.MINDAR.IMAGE.Compiler();
+    await compiler.compileImageTargets([img],p=>{if(job===mindJob)mindStatus('⏳ Generating AR tracker... '+Math.round(p)+'%');});
+    const bytes=new Uint8Array(await compiler.exportData());
+    let bin=''; for(let i=0;i<bytes.length;i++) bin+=String.fromCharCode(bytes[i]);
+    if(job!==mindJob) return;
+    picked.mind=btoa(bin);
+    mindStatus('✅ AR tracker ready');
+  }catch(e){
+    if(job!==mindJob) return;
+    console.error(e);
+    mindStatus('⚠️ Tracker failed: '+e.message+' Select the photo again.');
+  }finally{URL.revokeObjectURL(url);}
+  mindBusy=false;
 }
 
 function msg(t,c){const e=document.getElementById('smsg');e.textContent=t;e.className='smsg '+c;e.style.display='block';}
@@ -265,16 +287,15 @@ async function submitOrder(){
   if(!name)         {msg('Enter customer name','err');return;}
   if(!phone)        {msg('Enter phone number','err');return;}
   if(!picked.frame) {msg('Select frame photo','err');return;}
-  if(!picked.mind)  {msg('Select .mind file','err');return;}
+  if(mindBusy)      {msg('AR tracker is still generating, please wait','err');return;}
+  if(!picked.mind)  {msg('AR tracker not ready. Select the frame photo again','err');return;}
   if(!picked.video) {msg('Select video file','err');return;}
 
   document.getElementById('sbtn').disabled=true;
   try{
     prog(5,'Uploading frame...');msg('Uploading frame...','ld');
     const frameURL = await imgbb(picked.frame);
-
-    prog(20,'Reading .mind file...');msg('Reading .mind file...','ld');
-    const mindData = await readFile(picked.mind);
+    const mindData = picked.mind;
 
     prog(30,'Uploading video...');msg('Uploading video...','ld');
     const videoURL = await cloudinary(picked.video);
@@ -293,7 +314,8 @@ async function submitOrder(){
     document.getElementById('f-name').value='';
     document.getElementById('f-phone').value='';
     document.getElementById('f-oid').value=genId();
-    ['frame','mind','video'].forEach(k=>{
+    picked.mind=null; mindStatus('');
+    ['frame','video'].forEach(k=>{
       picked[k]=null;
       document.getElementById(k+'-file').value='';
       document.getElementById(k+'-lbl').textContent='No file chosen';
